@@ -1,0 +1,412 @@
+
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>PROJECT FLIP</title>
+<script src="https://cdn.jsdelivr.net/npm/phaser@3.90.0/dist/phaser.min.js"></script>
+<style>
+* { box-sizing: border-box; }
+body {
+  margin: 0;
+  background: #101426;
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  min-height: 100dvh;
+  overflow: hidden;
+  font-family: monospace;
+  touch-action: none;
+}
+#game {
+  width: 100vw;
+  max-width: 480px;
+}
+canvas {
+  display: block;
+  width: 100%;
+  height: auto;
+  image-rendering: pixelated;
+}
+</style>
+</head>
+<body>
+<div id="game"></div>
+
+<script>
+const W = 360;
+const H = 640;
+
+class BattleScene extends Phaser.Scene {
+  constructor() {
+    super("BattleScene");
+  }
+
+  create() {
+    this.score = 0;
+    this.combo = 0;
+    this.hp = 3;
+    this.launched = false;
+    this.steer = 0;
+    this.enemyList = [];
+    this.enemyCooldown = new Map();
+
+    // Background
+    this.add.rectangle(180, 320, 360, 640, 0x11182c);
+    this.add.rectangle(180, 320, 340, 610, 0x202b47)
+      .setStrokeStyle(3, 0x6479a8);
+
+    // Pixel-style decorative stars
+    const stars = this.add.graphics();
+    stars.fillStyle(0x8299c9, 1);
+    for (let i = 0; i < 35; i++) {
+      stars.fillRect(
+        Phaser.Math.Between(20, 340),
+        Phaser.Math.Between(30, 600),
+        3, 3
+      );
+    }
+
+    // Header
+    this.add.text(180, 22, "PROJECT FLIP", {
+      fontSize: "23px",
+      fontFamily: "monospace",
+      color: "#ffe58a",
+      fontStyle: "bold"
+    }).setOrigin(0.5);
+
+    this.scoreText = this.add.text(20, 57, "SCORE: 0", {
+      fontSize: "13px",
+      color: "#ffffff"
+    });
+
+    this.comboText = this.add.text(340, 57, "COMBO: 0", {
+      fontSize: "13px",
+      color: "#ffe58a"
+    }).setOrigin(1, 0);
+
+    this.hpText = this.add.text(20, 80, "ENEMIES: 3", {
+      fontSize: "12px",
+      color: "#ff9999"
+    });
+
+    // Physical walls
+    const wall = {
+      isStatic: true,
+      restitution: 0.9,
+      label: "wall"
+    };
+
+    this.matter.add.rectangle(10, 320, 20, 600, wall);
+    this.matter.add.rectangle(350, 320, 20, 600, wall);
+    this.matter.add.rectangle(180, 18, 340, 20, wall);
+
+    // Generate player texture
+    const orbGraphics = this.make.graphics({x: 0, y: 0});
+    orbGraphics.fillStyle(0x38dfff);
+    orbGraphics.fillRect(8, 8, 16, 16);
+    orbGraphics.fillStyle(0xffffff);
+    orbGraphics.fillRect(12, 10, 7, 5);
+    orbGraphics.generateTexture("orb", 32, 32);
+    orbGraphics.destroy();
+
+    // Enemy texture
+    const enemyGraphics = this.make.graphics({x: 0, y: 0});
+    enemyGraphics.fillStyle(0xd94a6d);
+    enemyGraphics.fillRect(4, 4, 24, 24);
+    enemyGraphics.fillStyle(0xffffff);
+    enemyGraphics.fillRect(9, 10, 5, 5);
+    enemyGraphics.fillRect(19, 10, 5, 5);
+    enemyGraphics.generateTexture("enemy", 32, 32);
+    enemyGraphics.destroy();
+
+    // Player
+    this.player = this.matter.add.image(180, 555, "orb");
+    this.player.setCircle(14);
+    this.player.setBounce(0.94);
+    this.player.setFriction(0, 0, 0);
+    this.player.setFrictionAir(0.004);
+    this.player.setFixedRotation();
+    this.player.setIgnoreGravity(true);
+    this.player.setMass(2);
+    this.player.setVelocity(0, 0);
+    this.player.setTint(0x55eaff);
+    this.player.body.label = "player";
+
+    // Bumpers
+    const bumpers = [
+      [95, 245],
+      [265, 245],
+      [180, 350],
+      [90, 420],
+      [270, 420]
+    ];
+
+    bumpers.forEach(([x, y]) => {
+      this.add.circle(x, y, 20, 0x5969b9)
+        .setStrokeStyle(4, 0x9beaff);
+
+      this.matter.add.circle(x, y, 20, {
+        isStatic: true,
+        restitution: 1.25,
+        label: "bumper"
+      });
+    });
+
+    // Enemies
+    const enemyPositions = [
+      [180, 140],
+      [95, 165],
+      [265, 165]
+    ];
+
+    enemyPositions.forEach(([x, y], index) => {
+      const enemy = this.matter.add.image(x, y, "enemy");
+      enemy.setCircle(16);
+      enemy.setStatic(true);
+      enemy.setBounce(0.8);
+      enemy.body.label = "enemy";
+
+      enemy.hp = 3;
+      enemy.enemyId = index;
+
+      enemy.setScale(1.2);
+
+      enemy.hpLabel = this.add.text(x, y + 25, "HP: 3", {
+        fontSize: "10px",
+        color: "#ffb6c5"
+      }).setOrigin(0.5);
+
+      this.enemyList.push(enemy);
+    });
+
+    // Collision handling
+    this.matter.world.on("collisionstart", (event) => {
+      event.pairs.forEach(pair => {
+        const a = pair.bodyA;
+        const b = pair.bodyB;
+
+        let enemyBody = null;
+
+        if (a.label === "player" && b.label === "enemy") {
+          enemyBody = b;
+        } else if (b.label === "player" && a.label === "enemy") {
+          enemyBody = a;
+        }
+
+        if (enemyBody) {
+          const enemy = enemyBody.gameObject;
+          if (enemy && enemy.active) {
+            this.hitEnemy(enemy);
+          }
+        }
+
+        const bumperHit =
+          (a.label === "player" && b.label === "bumper") ||
+          (b.label === "player" && a.label === "bumper");
+
+        if (bumperHit) {
+          this.combo++;
+          this.comboText.setText("COMBO: " + this.combo);
+          this.score += 10;
+          this.scoreText.setText("SCORE: " + this.score);
+        }
+      });
+    });
+
+    // Controls
+    this.createButton(90, 590, "◀ LEFT", () => {
+      this.steer = -1;
+    });
+
+    this.createButton(270, 590, "RIGHT ▶", () => {
+      this.steer = 1;
+    });
+
+    this.input.on("pointerup", () => {
+      this.steer = 0;
+    });
+
+    this.launchButton = this.createButton(
+      180, 520, "▲ LAUNCH", () => this.launch()
+    );
+
+    this.add.text(180, 625, "TOUCH TO CONTROL", {
+      fontSize: "10px",
+      color: "#8999bd"
+    }).setOrigin(0.5);
+
+    this.add.text(180, 480, "MAGIC ARENA", {
+      fontSize: "12px",
+      color: "#9beaff"
+    }).setOrigin(0.5);
+
+    this.gameOverText = this.add.text(180, 300, "", {
+      fontSize: "25px",
+      color: "#ffe58a",
+      align: "center",
+      fontStyle: "bold"
+    }).setOrigin(0.5).setDepth(10);
+
+    this.resetButton = this.add.text(
+      180, 370, "RESTART", {
+        fontSize: "18px",
+        color: "#ffffff",
+        backgroundColor: "#465b99",
+        padding: {x: 14, y: 10}
+      }
+    ).setOrigin(0.5).setInteractive().setDepth(10);
+
+    this.resetButton.setVisible(false);
+
+    this.resetButton.on("pointerdown", () => {
+      this.scene.restart();
+    });
+  }
+
+  createButton(x, y, label, callback) {
+    const bg = this.add.rectangle(
+      x, y, 105, 42, 0x40578c
+    ).setStrokeStyle(2, 0x8ceaff);
+
+    const text = this.add.text(x, y, label, {
+      fontSize: "13px",
+      color: "#ffffff",
+      fontStyle: "bold"
+    }).setOrigin(0.5);
+
+    const zone = this.add.zone(x, y, 110, 48)
+      .setInteractive();
+
+    zone.on("pointerdown", callback);
+
+    return {bg, text, zone};
+  }
+
+  launch() {
+    if (this.launched || this.hp <= 0) return;
+
+    this.launched = true;
+    this.player.setIgnoreGravity(false);
+    this.player.setPosition(180, 555);
+    this.player.setVelocity(
+      Phaser.Math.Between(-2, 2), -13
+    );
+
+    this.launchButton.bg.setFillStyle(0x697fae);
+  }
+
+  hitEnemy(enemy) {
+    const now = this.time.now;
+    const last = this.enemyCooldown.get(enemy.enemyId) || 0;
+
+    if (now - last < 450) return;
+
+    this.enemyCooldown.set(enemy.enemyId, now);
+
+    enemy.hp--;
+    enemy.hpLabel.setText("HP: " + enemy.hp);
+
+    this.combo++;
+    this.score += 100 * this.combo;
+
+    this.comboText.setText("COMBO: " + this.combo);
+    this.scoreText.setText("SCORE: " + this.score);
+
+    enemy.setTint(0xffffff);
+
+    this.time.delayedCall(100, () => {
+      if (enemy.active) enemy.clearTint();
+    });
+
+    if (enemy.hp <= 0) {
+      enemy.hpLabel.destroy();
+      enemy.destroy();
+
+      this.enemyList = this.enemyList.filter(e => e !== enemy);
+      this.hpText.setText("ENEMIES: " + this.enemyList.length);
+
+      if (this.enemyList.length === 0) {
+        this.win();
+      }
+    }
+
+    this.time.delayedCall(1800, () => {
+      this.combo = 0;
+      this.comboText.setText("COMBO: 0");
+    });
+  }
+
+  win() {
+    this.gameOverText.setText("VICTORY!");
+    this.resetButton.setVisible(true);
+    this.launched = false;
+    this.player.setVelocity(0, 0);
+  }
+
+  update() {
+    if (!this.player || !this.player.active) return;
+
+    if (this.launched && this.steer !== 0) {
+      const p = this.player.body.position;
+
+      if (p.y > 350) {
+        this.player.applyForce({
+          x: this.steer * 0.006,
+          y: 0
+        });
+      }
+    }
+
+    // Player falls out of the arena
+    if (this.launched && this.player.y > 650) {
+      this.hp--;
+      this.hpText.setText("LIVES: " + this.hp);
+
+      if (this.hp <= 0) {
+        this.gameOverText.setText("GAME OVER");
+        this.resetButton.setVisible(true);
+        this.launched = false;
+        this.player.setVelocity(0, 0);
+        this.player.setIgnoreGravity(true);
+      } else {
+        this.player.setIgnoreGravity(true);
+        this.player.setPosition(180, 555);
+        this.player.setVelocity(0, 0);
+        this.launched = false;
+        this.combo = 0;
+        this.comboText.setText("COMBO: 0");
+        this.launchButton.bg.setFillStyle(0x40578c);
+      }
+    }
+  }
+}
+
+const config = {
+  type: Phaser.AUTO,
+  parent: "game",
+  width: W,
+  height: H,
+  backgroundColor: "#11182c",
+  pixelArt: true,
+  antialias: false,
+  scale: {
+    mode: Phaser.Scale.FIT,
+    autoCenter: Phaser.Scale.CENTER_BOTH
+  },
+  physics: {
+    default: "matter",
+    matter: {
+      gravity: {y: 0.9},
+      debug: false,
+      enableSleeping: false
+    }
+  },
+  scene: [BattleScene]
+};
+
+new Phaser.Game(config);
+</script>
+</body>
+</html>
